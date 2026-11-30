@@ -348,8 +348,13 @@ server.listen(PORT, HOST, () => {
   console.log(
     `[relay] listening on http://${HOST}:${PORT} model=${MODEL} origins=${
       ALLOWED_ORIGINS.join(',') || '(none)'
-    } key=${API_KEY ? 'set' : 'missing'}`,
+    } key=${API_KEY ? 'set' : 'not set'}`,
   )
+  if (!API_KEY) {
+    console.log(
+      '[relay] GEMINI_API_KEY is not set; AI voice sessions will report relay_not_configured.',
+    )
+  }
 })
 
 const shutdown = () => {

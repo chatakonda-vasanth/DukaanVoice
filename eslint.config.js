@@ -14,6 +14,7 @@ export default [
   {
     ignores: [
       'dist/**',
+      'freebuff-sites-build/**',
       'node_modules/**',
       '**/node_modules/**',
       'coverage/**',

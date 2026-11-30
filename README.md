@@ -7,6 +7,20 @@ the phone: there is no backend, no account, and no internet requirement.
 
 Languages: Telugu, Hindi, English (mixed freely in one sentence).
 
+## Quick start (one command)
+
+Requires Docker Engine with Compose v2.
+
+```bash
+docker compose up
+```
+
+Then open **http://localhost:3000**. No `.env` file and no secret keys are
+needed. The default command starts only the `app` service; the first run builds
+the production image, and the service has a healthcheck. Add `--build` after
+changing the code. AI voice is optional; see [AI voice relay with
+Docker](#ai-voice-relay-with-docker).
+
 ## Features
 
 - **Voice entry** with a live volume meter and a "too noisy" warning.
@@ -57,19 +71,34 @@ flowchart TD
   SW[Service worker<br/>public/sw.js] --> UI
 ```
 
-## Getting started
+## Tech stack
+
+- **App:** React 18, Vite 6, Tailwind CSS 4, plain JavaScript
+- **Local data:** Dexie on IndexedDB, Web Crypto (PBKDF2) for the PIN
+- **Voice:** browser Web Speech API with an on-device rule parser; optional
+  Gemini Live relay (Node WebSocket + `@google/genai`)
+- **PWA:** service worker, manifest, offline shell and font cache
+- **Optional cloud:** Supabase sync, Firebase Auth/Cloud backup, Cloudflare
+  Worker AI fallback
+- **Container:** multi-stage Docker build (Node build → nginx static server on
+  port 3000), Docker Compose
+- **Tests:** Vitest, Playwright and axe-core
+
+## Run without Docker
 
 ```bash
-npm ci
+npm install
 npm run dev          # http://localhost:3000
 ```
 
-The app is fully usable with no environment variables set.
+The app is fully usable with no environment variables set. `npm ci` also works
+and uses the lockfile exactly.
 
 ### Scripts
 
 | Script | What it does |
 | --- | --- |
+| `docker compose up` | Build and serve the production app at `http://localhost:3000` |
 | `npm run dev` | Vite dev server on `0.0.0.0:3000` |
 | `npm run build` | Production build into `dist/` |
 | `npm run preview` | Preview the production build |
@@ -86,13 +115,34 @@ All optional. Copy `.env.example` to `.env` and fill in what you need.
 | Variable | Where | Purpose |
 | --- | --- | --- |
 | `VITE_PARSE_API` | app `.env` | URL of the optional Cloudflare Worker (`https://.../api/parse`) |
+| `VITE_AI_VOICE_URL` | app `.env` / Docker build arg | WebSocket URL of the optional Gemini relay; unset means Settings shows AI voice as not set up |
 | `VITE_SUPABASE_URL` | app `.env` | Supabase project URL |
 | `VITE_SUPABASE_ANON_KEY` | app `.env` | Supabase anon (public) key |
+| `GEMINI_API_KEY` | relay environment | Gemini key; never reaches the browser, never committed |
+| `ALLOWED_ORIGINS` | relay / Worker var | Exact browser origins allowed (the compose relay defaults to `http://localhost:3000`) |
 | `OPENROUTER_API_KEY` | Worker secret | OpenRouter key; never reaches the browser |
-| `ALLOWED_ORIGINS` | Worker var | Exact browser origins allowed by CORS |
 | `OPENROUTER_MODEL` | Worker var | Must end in `:free` |
 
 ## Optional services
+
+### AI voice relay with Docker
+
+The app is complete without this. To add the Gemini Live relay:
+
+1. Set `GEMINI_API_KEY` in your shell (or an untracked `.env`); never commit
+   it.
+2. Set `VITE_AI_VOICE_URL=ws://localhost:8080` so the browser knows where the
+   relay is.
+3. Start both services with the `ai` profile:
+
+```bash
+docker compose --profile ai up --build
+```
+
+Without a key the relay still starts and logs `key=not set`; the app simply
+keeps using on-phone voice. With the relay configured, open **Settings** and
+turn on **Use AI voice**. The relay's `GET /health` reports whether a key is
+configured and never returns the key.
 
 ### AI fallback (Cloudflare Worker)
 

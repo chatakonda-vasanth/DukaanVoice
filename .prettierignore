@@ -1,5 +1,6 @@
 node_modules
 dist
+freebuff-sites-build
 coverage
 playwright-report
 test-results
