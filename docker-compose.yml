@@ -8,6 +8,7 @@ services:
         VITE_AI_VOICE_URL: ${VITE_AI_VOICE_URL:-}
     ports:
       - '3000:3000'
+    restart: unless-stopped
     healthcheck:
       test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:3000/ || exit 1']
       interval: 10s
@@ -23,6 +24,7 @@ services:
       context: ./relay
     ports:
       - '8080:8080'
+    restart: unless-stopped
     environment:
       # Passed through from the host with no default and never written down.
       # Without it the relay still starts and logs "key=not set".

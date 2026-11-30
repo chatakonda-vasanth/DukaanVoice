@@ -180,11 +180,16 @@ enabled. Each device gets its own `auth.uid()`; RLS isolates rows per user.
 - **CSV export** guards against formula injection.
 - **Worker** validates input and output with zod, rate-limits per IP, and masks
   names/phones before sending them to a model.
+- **Containers** are multi-stage: the app image builds with `npm ci` and ships
+  only `dist/` on nginx (no source, no `node_modules`, no dev server), and the
+  relay image installs production dependencies and runs as the unprivileged
+  `node` user. Build contexts exclude `.git`, `.env`, logs and test output, and
+  no secret is ever build-arg or layer.
 
 ## Testing
 
 ```bash
-npm test                 # 218 unit tests (Vitest)
+npm test                 # 296 unit tests (Vitest: app, Worker, relay)
 npm run test:e2e:install # once per machine: browser + system libraries
 npm run test:e2e         # Playwright: sale, payment, balance, delete+undo,
                          # two-no editable card, offline, plus axe-core a11y
@@ -195,6 +200,26 @@ so no real microphone or audio hardware is needed. Chromium is launched with
 fake media devices. On Linux, `npm run test:e2e:install` needs `sudo` (it
 installs the GTK/NSS/font packages Chromium links against); CI does this in
 `.github/workflows/ci.yml`.
+
+### Docker and CI verification
+
+`.github/workflows/ci.yml` has two jobs:
+
+- **Test and build** — installs from the lockfile, then lint, format check,
+  type check, unit tests, production build, and the Playwright + axe-core
+  end-to-end suite.
+- **Docker build and Compose smoke test** — `docker compose config --quiet`,
+  `docker compose build`, `docker compose up -d --wait` with no `.env` and no
+  keys, then asserts the real app: HTML title and `#root` on `/`, the
+  `X-Frame-Options: DENY` header, `manifest.webmanifest` served as
+  `application/manifest+json`, `sw.js` present, a deep route (`/settings`)
+  returning the SPA shell, and a hashed `/assets/*.js` bundle. It then starts
+  the relay under the `ai` profile **without** a key and asserts `/health`
+  reports `aiConfigured:false` and the log says `key=not set`, and finally
+  tears the stack down.
+
+That is the same checks the hackathon asks for, so a green run on `main` is
+the evidence for the Docker requirements.
 
 ## Deploy
 
@@ -219,6 +244,20 @@ See `worker/README.md`.
 
 `public/sw.js` is registered only in production builds and caches the shell
 plus web fonts for offline use.
+
+## Troubleshooting
+
+| Symptom | Fix |
+| --- | --- |
+| `docker compose up` says the port is already allocated | Something else owns 3000 (often `npm run dev`). Stop it, or change the host side of `ports:` in `docker-compose.yml`. |
+| The page loads but shows stale content after a change | The image is built at start only. Re-run `docker compose up --build`. |
+| `docker compose` is not recognised | Install Docker Engine with the Compose v2 plugin; this file uses the `services:` schema with no `version:` key. |
+| Settings says "AI voice is not set up" | Expected. Set `GEMINI_API_KEY` and `VITE_AI_VOICE_URL`, then rebuild: the value is baked in at build time. On-phone voice keeps working without it. |
+| The relay logs `key=not set` | It started without `GEMINI_API_KEY`. That is not an error; live sessions answer `relay_not_configured`. |
+| The relay closes with 403 on the WebSocket | `ALLOWED_ORIGINS` must contain the exact browser origin, e.g. `http://localhost:3000`. |
+| Microphone does nothing | Voice needs a secure context (`localhost` or HTTPS) and Chrome/Android works best; use the text box otherwise. |
+| `npm test` cannot find `fake-indexeddb` | Run `npm ci` first; tests use the lockfile's exact versions. |
+| Playwright fails on missing system libraries | `npm run test:e2e:install` once per machine (needs `sudo` on Linux). |
 
 ## 2-minute demo script
 
