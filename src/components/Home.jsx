@@ -4,14 +4,21 @@ import {
   deleteLastTransaction,
   getAliases,
   getCustomers,
+  getOpenBill,
+  getProduct,
+  getProducts,
   getRecentTransactions,
+  getShop,
   getTodayTotals,
   getTopDues,
   restoreTransaction,
   saveLearnedAlias,
+  saveOpenBill,
   savePayment,
+  saveProduct,
   saveSale,
 } from '../lib/db'
+import { buildBillText, createBill } from '../lib/bill'
 import { groupAliasesByCustomer, learnAlias } from '../lib/aliases'
 import { createInitialState, expectsAnswer, step } from '../lib/conversation'
 import { hapticError, hapticSave } from '../lib/haptics'
@@ -40,10 +47,21 @@ import {
 import { isTooNoisy, startVolumeMeter } from '../lib/volume'
 import { scheduleSync, syncConfigured } from '../lib/sync'
 import { languageOptions, localeFor, t, typeLabel } from '../lib/translations'
+import BillPanel from './BillPanel'
 import MicHelp from './MicHelp'
 import TextEntry from './TextEntry'
 import VolumeMeter from './VolumeMeter'
-import { AmountText, BigMicButton, Button, Card, Chip, EmptyState, Screen, Toast } from './ui'
+import {
+  AmountText,
+  BigMicButton,
+  Button,
+  Card,
+  Chip,
+  EmptyState,
+  Modal,
+  Screen,
+  Toast,
+} from './ui'
 
 const EMPTY_TOTALS = { total: 0, cash: 0, upi: 0, credit: 0, count: 0 }
 const LANGS = languageOptions
@@ -61,11 +79,43 @@ const timeLabel = (timestamp, lang) => {
   }
 }
 
+/** A saved transaction that came from a bill carries rich item lines. */
+const isBillEntry = (entry) =>
+  Array.isArray(entry?.items) &&
+  entry.items.some((item) => item && typeof item === 'object' && 'lineTotal' in item)
+
+/**
+ * Shape a saved transaction like a bill so the same panel (and share text)
+ * can show it. The stored transaction already has subtotal and discount; the
+ * line totals are the source of truth for the rows on screen.
+ */
+const billFromTransaction = (entry) => {
+  const items = (entry?.items || []).filter((item) => item && typeof item === 'object')
+  const subtotal =
+    Number(entry?.subtotal) > 0
+      ? Number(entry.subtotal)
+      : items.reduce((sum, item) => sum + (Number(item.lineTotal) || 0), 0)
+  const stored = Number(entry?.discount)
+  const discount = stored > 0 ? stored : Math.max(0, subtotal - (Number(entry?.amount) || 0))
+  return {
+    items,
+    discount: { kind: 'rupees', value: discount },
+    customerName: entry?.customerName || '',
+    customerId: entry?.customerId || null,
+  }
+}
+
+/** Effects an AI proposal may run: a draft bill, never a saved sale. */
+const SAFE_AI_EFFECTS = new Set(['remind', 'bill_save', 'price_save'])
+
 export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
   const tr = useCallback((key, vars) => t(lang, key, vars), [lang])
 
   const [customers, setCustomers] = useState([])
   const [recent, setRecent] = useState([])
+  // The open bill (a draft, persisted in Dexie, never a balance change).
+  const [bill, setBill] = useState(null)
+  const [savedBill, setSavedBill] = useState(null)
   const [today, setToday] = useState(EMPTY_TOTALS)
   const [machine, setMachine] = useState(createInitialState)
   const [listening, setListening] = useState(false)
@@ -107,6 +157,8 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
   const customersRef = useRef([])
   const totalsRef = useRef(EMPTY_TOTALS)
   const aliasesRef = useRef({})
+  const productsRef = useRef([])
+  const billRef = useRef(null)
   const listenBusyRef = useRef(false)
   const sendRef = useRef(null)
   const meterRef = useRef(null)
@@ -126,15 +178,17 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
   const voiceUnavailable = !supported || !online
 
   const refresh = useCallback(async () => {
-    const [list, latest, totals, aliasRows] = await Promise.all([
+    const [list, latest, totals, aliasRows, productRows] = await Promise.all([
       getCustomers(),
       getRecentTransactions(3),
       getTodayTotals(),
       getAliases(),
+      getProducts(),
     ])
     customersRef.current = list
     totalsRef.current = totals
     aliasesRef.current = groupAliasesByCustomer(aliasRows)
+    productsRef.current = productRows
     setCustomers(list)
     setRecent(latest)
     setToday(totals)
@@ -144,6 +198,23 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
   useEffect(() => {
     refresh()
   }, [refresh])
+
+  // A draft bill survives a reload (or a locked screen). Nothing about
+  // restoring it touches a balance.
+  useEffect(() => {
+    let alive = true
+    getOpenBill()
+      .then((row) => {
+        if (alive && row) {
+          billRef.current = row
+          setBill(row)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
 
   // Optional Supabase sync: pull unseen rows and push the ledger, in the
   // background. Silent when it is not configured or the network is down.
@@ -225,6 +296,19 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
     [lang],
   )
 
+  /** Everything the conversation needs about this shop, from refs. */
+  const conversationContext = useCallback(
+    () => ({
+      customers: customersRef.current,
+      totals: totalsRef.current,
+      aliases: aliasesRef.current,
+      // The bill in an ask-bill-price state wins; otherwise the open draft.
+      bill: machineRef.current?.bill || billRef.current,
+      priceOf: (name) => getProduct(name, productsRef.current),
+    }),
+    [],
+  )
+
   /** Apply the side effects the machine asked for, then reload the ledger. */
   const runEffects = useCallback(
     async (effects) => {
@@ -243,7 +327,20 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
       let openCustomerId = null
 
       for (const effect of effects) {
-        if (effect.type === 'save_sale' && effect.draft) {
+        if (effect.type === 'bill_save' && effect.bill) {
+          // The draft only: no customer balance changes until confirmation.
+          const row = await saveOpenBill(effect.bill)
+          const next = row || effect.bill
+          billRef.current = next
+          setBill(next)
+        } else if (effect.type === 'price_save') {
+          // "sugar is 40 a kilo" becomes this shop's default for sugar.
+          await saveProduct({
+            name: effect.name,
+            unit: effect.unit,
+            unitPrice: effect.unitPrice,
+          })
+        } else if (effect.type === 'save_sale' && effect.draft) {
           const draft = effect.draft
           let customerId = draft.customerId
           if (!customerId && draft.newCustomer && draft.customerName) {
@@ -256,7 +353,16 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
             amount: draft.amount,
             type: draft.type,
             rawTranscript: draft.rawTranscript,
+            // A bill writes its line items and totals with the sale, and the
+            // draft is deleted in the same Dexie transaction.
+            subtotal: draft.subtotal ?? null,
+            discount: draft.discount ?? 0,
+            billId: draft.billId || null,
           })
+          if (draft.billId) {
+            billRef.current = null
+            setBill(null)
+          }
           const spoken =
             draft.type === 'credit'
               ? tr('savedCredit', { name: customer.name, amount: customer.balance })
@@ -354,15 +460,17 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
       if (machineRef.current.name !== 'idle') return
       const event = proposalToEvent(proposal, customersRef.current)
       if (!event) return
-      const ctx = {
-        customers: customersRef.current,
-        totals: totalsRef.current,
-        aliases: aliasesRef.current,
-      }
+      const ctx = conversationContext()
       const result = step(machineRef.current, event, ctx)
-      // A reminder writes nothing and still needs a tap in WhatsApp; nothing
-      // else is allowed to run outside the shopkeeper's confirmation.
-      const safeEffects = result.effects.filter((effect) => effect.type === 'remind')
+      // A reminder writes nothing and still needs a tap in WhatsApp. Bill
+      // tools may change the draft (and a newly spoken price) because that is
+      // still not a sale; every ledger write waits for a spoken confirmation.
+      const safeEffects = result.effects.filter((effect) => SAFE_AI_EFFECTS.has(effect.type))
+      const nextBill = result.bill || result.state?.bill
+      if (nextBill) {
+        billRef.current = nextBill
+        setBill(nextBill)
+      }
       const next = safeEffects.length === result.effects.length ? result.state : machineRef.current
       machineRef.current = next
       setMachine(next)
@@ -373,7 +481,7 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
       }
       if (safeEffects.length) runEffects(safeEffects)
     },
-    [renderMessage, runEffects, say],
+    [conversationContext, renderMessage, runEffects, say],
   )
 
   /** Read-only tools run here, from Dexie, and the answer goes back to Gemini. */
@@ -562,11 +670,7 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
   const send = useCallback(
     async (event, options = {}) => {
       const { autoListen = false } = options
-      const ctx = {
-        customers: customersRef.current,
-        totals: totalsRef.current,
-        aliases: aliasesRef.current,
-      }
+      const ctx = conversationContext()
       let result = step(machineRef.current, event, ctx)
 
       // Optional AI fallback: only when the rules genuinely gave up, only in
@@ -595,6 +699,14 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
         setMessage('')
       }
 
+      // A bill turn returns the changed draft beside the state; the draft is
+      // what the panel renders and what the next turn prices against.
+      const nextBill = result.bill || result.state?.bill
+      if (nextBill) {
+        billRef.current = nextBill
+        setBill(nextBill)
+      }
+
       let next = result.state
       if (result.effects.length) {
         const finished = step(next, { type: 'saved' }, ctx)
@@ -619,7 +731,7 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
       // late "unclear" result overwrite the status after the shopkeeper saves.
       if (autoListen && expectsAnswer(next.name) && next.name !== 'edit_sale') await listenNow()
     },
-    [aiUsable, askAi, listenNow, online, renderMessage, runEffects, say, tr],
+    [aiUsable, askAi, conversationContext, listenNow, online, renderMessage, runEffects, say, tr],
   )
 
   useEffect(() => {
@@ -683,6 +795,22 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
     stopAiAudio()
     await listenNow()
   }, [listenNow, stopAiAudio, voiceUnavailable])
+
+  /** Start an empty bill from the button; "Ramesh ka bill" does it by voice. */
+  const startNewBill = useCallback(async () => {
+    const next = createBill()
+    billRef.current = next
+    setBill(next)
+    await saveOpenBill(next)
+    const text = tr('billStartedNoName')
+    setMessage(text)
+    await say(text)
+  }, [say, tr])
+
+  /** The big button in the bill panel: same words as "bill done". */
+  const finishBill = useCallback(() => {
+    send({ type: 'utterance', text: 'bill done' }, { autoListen: false })
+  }, [send])
 
   const undoDelete = useCallback(async () => {
     if (!undo) return
@@ -754,6 +882,7 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
     'double_confirm',
     'new_customer',
     'confirm_delete_last',
+    'bill_price_confirm',
   ].includes(machine.name)
   const candidates = machine.name === 'choose_customer' ? machine.candidates || [] : []
   const saving = machine.name === 'saving'
@@ -775,6 +904,24 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
   const reminderUrl = reminder
     ? buildWhatsAppUrl({ phone: reminder.phone, message: reminderText })
     : null
+
+  // A saved bill opens in the same left/right layout as the live one, with a
+  // wa.me share link when the customer has a phone number.
+  const savedBillModel = savedBill ? billFromTransaction(savedBill) : null
+  const savedPhone = savedBill
+    ? customers.find((entry) => entry.id === savedBill.customerId)?.phone || ''
+    : ''
+  const savedShareUrl =
+    savedBillModel && savedPhone
+      ? buildWhatsAppUrl({
+          phone: savedPhone,
+          message: buildBillText({
+            bill: savedBillModel,
+            shopName: getShop()?.name || tr('appName'),
+            lang,
+          }),
+        })
+      : null
 
   return (
     <Screen title={tr('appName')} subtitle={tr('today')}>
@@ -800,6 +947,17 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
           {tr(today.count === 1 ? 'saleCountOne' : 'saleCount', { count: today.count })}
         </p>
       </Card>
+
+      {/* The live bill, or the one button that starts one. */}
+      {bill ? (
+        <Card tone="brand">
+          <BillPanel bill={bill} lang={lang} onDone={finishBill} doneLabel={tr('billDoneAction')} />
+        </Card>
+      ) : (
+        <Button variant="secondary" block onClick={startNewBill}>
+          ＋ {tr('billNew')}
+        </Button>
+      )}
 
       {/* Mic */}
       <section className="flex flex-col items-center gap-3">
@@ -1052,7 +1210,9 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
                     </p>
                   ) : null}
                   {draft.items && draft.items.length > 0 && (
-                    <p className="mt-1 text-small text-ink-muted">{draft.items.join(', ')}</p>
+                    <p className="mt-1 text-small text-ink-muted">
+                      {draft.items.map((item) => item?.label || item).join(', ')}
+                    </p>
                   )}
                 </div>
                 <AmountText
@@ -1118,26 +1278,37 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
               const isPayment = entry.type === 'payment'
               return (
                 <li key={entry.id}>
-                  <Card className="flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <p className="truncate text-body font-black text-ink">{entry.customerName}</p>
-                      <p className="truncate text-small text-ink-muted">
-                        {entry.items && entry.items.length ? `${entry.items.join(', ')} · ` : ''}
-                        {timeLabel(entry.timestamp, lang)}
-                      </p>
-                      {!isCredit && (
-                        <p className="text-small font-bold text-brand">
-                          {isPayment ? tr('payment') : typeLabel(lang, entry.type)}
+                  <Card className="flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-body font-black text-ink">
+                          {entry.customerName}
                         </p>
-                      )}
+                        <p className="truncate text-small text-ink-muted">
+                          {entry.items && entry.items.length
+                            ? `${entry.items.map((item) => item?.label || item).join(', ')} · `
+                            : ''}
+                          {timeLabel(entry.timestamp, lang)}
+                        </p>
+                        {!isCredit && (
+                          <p className="text-small font-bold text-brand">
+                            {isPayment ? tr('payment') : typeLabel(lang, entry.type)}
+                          </p>
+                        )}
+                      </div>
+                      <AmountText
+                        amount={entry.amount}
+                        type={isCredit ? 'credit' : entry.type}
+                        size="sm"
+                        label={tr('creditLabel')}
+                        className="shrink-0"
+                      />
                     </div>
-                    <AmountText
-                      amount={entry.amount}
-                      type={isCredit ? 'credit' : entry.type}
-                      size="sm"
-                      label={tr('creditLabel')}
-                      className="shrink-0"
-                    />
+                    {isBillEntry(entry) && (
+                      <Button variant="secondary" block onClick={() => setSavedBill(entry)}>
+                        {tr('billView')}
+                      </Button>
+                    )}
                   </Card>
                 </li>
               )
@@ -1161,6 +1332,25 @@ export default function Home({ lang, onOpenCustomer, aiVoice = false }) {
           />
         )}
       </div>
+
+      {/* A saved bill, read-only, same layout; the share link is a wa.me URL
+          with the encoded bill text. Nothing is sent by the app. */}
+      <Modal
+        open={Boolean(savedBill)}
+        title={tr('billTitle')}
+        onClose={() => setSavedBill(null)}
+        closeLabel={tr('close')}
+      >
+        {savedBillModel && (
+          <BillPanel
+            bill={savedBillModel}
+            lang={lang}
+            shareUrl={savedShareUrl}
+            shareLabel={tr('billShare')}
+            noPhoneLabel={savedShareUrl ? '' : tr('billShareNoPhone')}
+          />
+        )}
+      </Modal>
 
       <Toast
         open={Boolean(undo)}

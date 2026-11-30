@@ -57,6 +57,66 @@ describe('proposalToEvent', () => {
     expect(proposalToEvent(sale({ amount: 340.5 }), customers)).toBeNull()
     expect(proposalToEvent({ name: 'add_sale', args: {} }, customers)).toBeNull()
   })
+
+  it('maps the bill tools to the same parsed phrases as speech', () => {
+    expect(
+      proposalToEvent(
+        {
+          name: 'add_bill_item',
+          args: { item_name: 'sugar', qty: 2, unit: 'kg', price: null },
+        },
+        customers,
+      ),
+    ).toMatchObject({
+      type: 'bill',
+      parsed: { kind: 'bill_add', name: 'sugar', qty: 2, unit: 'kg', price: null },
+    })
+    expect(
+      proposalToEvent({ name: 'set_price', args: { item_name: 'sugar', price: 42 } }, customers)
+        .parsed,
+    ).toMatchObject({ kind: 'bill_add', qty: null, price: 42 })
+    expect(
+      proposalToEvent({ name: 'apply_discount', args: { kind: 'percent', value: 5 } }, customers)
+        .parsed,
+    ).toEqual({ kind: 'bill_discount', discountKind: 'percent', value: 5 })
+    expect(
+      proposalToEvent({ name: 'remove_item', args: { item_name: 'sugar' } }, customers).parsed.kind,
+    ).toBe('bill_remove')
+    expect(proposalToEvent({ name: 'finish_bill', args: {} }, customers).parsed).toEqual({
+      kind: 'bill_finish',
+      type: null,
+    })
+  })
+})
+
+describe('a bill proposal only changes the draft', () => {
+  it('adds a line and a first price without writing a sale or a balance', async () => {
+    const bill = {
+      id: 'bill-1',
+      customerId: null,
+      customerName: null,
+      items: [],
+      discount: { kind: 'rupees', value: 0 },
+      type: null,
+      createdAt: 0,
+      updatedAt: 0,
+    }
+    const billCtx = { ...ctx, bill, priceOf: () => null }
+    const event = proposalToEvent(
+      {
+        name: 'add_bill_item',
+        args: { item_name: 'oil', qty: 1, unit: 'litre', price: 120 },
+      },
+      customers,
+    )
+
+    const result = step(createInitialState(), event, billCtx)
+    expect(result.state.name).toBe('idle')
+    expect(result.effects.map((effect) => effect.type)).toEqual(['bill_save', 'price_save'])
+    expect(result.effects.some((effect) => effect.type === 'save_sale')).toBe(false)
+    expect(await db.transactions.count()).toBe(0)
+    expect(await db.customers.count()).toBe(0)
+  })
 })
 
 describe('a proposal never writes on its own', () => {

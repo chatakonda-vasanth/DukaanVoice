@@ -475,8 +475,9 @@ export async function saveSale({
   rawTranscript = '',
   subtotal = null,
   discount = 0,
+  billId = null,
 }) {
-  return db.transaction('rw', db.customers, db.transactions, async () => {
+  return db.transaction('rw', db.customers, db.transactions, db.bills, async () => {
     const customer = await db.customers.get(customerId)
     if (!customer) throw new Error('Customer not found')
     const charged = rupees(amount)
@@ -502,6 +503,10 @@ export async function saveSale({
       rawTranscript,
       synced: false,
     })
+
+    // A confirmed bill stops being a draft in the same transaction that
+    // writes the sale: a reload can never resurrect an already-saved bill.
+    if (billId) await db.bills.delete(billId)
 
     return { customer: { ...customer, balance: nextBalance }, balance: nextBalance }
   })

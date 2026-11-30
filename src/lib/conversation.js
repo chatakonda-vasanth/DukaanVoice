@@ -771,6 +771,21 @@ function applyBillAdd(parsed, ctx) {
         effects: ctx.bill ? [] : [{ type: 'bill_save', bill }],
       }
     }
+    // A repeat of an item already on the bill (no new price spoken) sets
+    // that line's quantity: "1 kg sugar 40" then "2 kilos sugar" is one
+    // ₹80 sugar line, not a second one. The saved price still does all the
+    // pricing, so no confirmation is needed.
+    const onBill = (bill.items || []).some((item) => item.name === parsed.name)
+    if (onBill) {
+      const changed = changeLine(bill, parsed.name, { qty, unit })
+      if (changed.item) {
+        return billResult(
+          changed.bill,
+          [addedMessage(changed.item)],
+          [{ type: 'bill_save', bill: changed.bill }],
+        )
+      }
+    }
     // A saved price is used straight away, with no confirmation.
     const added = addLine(bill, {
       name: parsed.name,
@@ -890,10 +905,18 @@ function finishBillFlow(bill, ctx, spokenType) {
 function handleBillTurn(text, ctx) {
   const parsed = parseBillUtterance(text)
   if (!parsed) return null
-  // Only a bill that is already open owns the words. Without one, an
-  // ordinary sale ("2 kilo sugar 40 rupees") keeps its own parser.
+  return handleBillParsed(parsed, ctx, text)
+}
+
+/**
+ * Apply one parsed bill phrase. A bill owns the shopkeeper's words only while
+ * it is open; the one exception is "Ramesh ka bill", which is how a bill
+ * starts. Without an open bill a plain one-sentence sale ("2 kilo sugar 40
+ * rupees") keeps the normal ledger parser.
+ */
+function handleBillParsed(parsed, ctx, text = '') {
   const bill = ctx.bill || null
-  if (!bill) return null
+  if (!bill && parsed.kind !== 'bill_start') return null
 
   switch (parsed.kind) {
     case 'bill_start':
@@ -963,6 +986,17 @@ function advance(state, event, ctx, norm, text) {
 
   switch (state.name) {
     case 'idle': {
+      // A validated AI bill proposal already arrives parsed (relay/src/tools.js
+      // checked every field); it goes through the same bill rules.
+      if (event.type === 'bill' && event.parsed) {
+        return (
+          handleBillParsed(event.parsed, ctx, event.text || '') || {
+            state,
+            messages: [],
+            effects: [],
+          }
+        )
+      }
       if (event.type !== 'utterance' || !norm) return { state, messages: [], effects: [] }
       // The bill's own phrases come first, so a unit or a price is never
       // mistaken for a sale amount. Ordinary sales keep their parser.

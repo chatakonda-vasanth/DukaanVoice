@@ -10,7 +10,7 @@ const sale = (overrides = {}) => ({
 })
 
 describe('validateToolCall', () => {
-  it('declares the seven tools the app supports', () => {
+  it('declares the twelve tools the app supports', () => {
     expect(TOOL_DECLARATIONS.map((tool) => tool.name).sort()).toEqual(
       [
         'add_sale',
@@ -20,6 +20,11 @@ describe('validateToolCall', () => {
         'record_payment',
         'send_reminder',
         'top_dues',
+        'add_bill_item',
+        'set_price',
+        'apply_discount',
+        'remove_item',
+        'finish_bill',
       ].sort(),
     )
   })
@@ -88,5 +93,73 @@ describe('validateToolCall', () => {
     }
     expect(validateToolCall('get_balance', { customer_name: 'Lakshmi' }).ok).toBe(true)
     expect(validateToolCall('send_reminder', { customer_name: 'Lakshmi' }).ok).toBe(true)
+  })
+
+  it('validates a bill item and its optional quantity, unit and price', () => {
+    expect(
+      validateToolCall('add_bill_item', {
+        item_name: 'sugar',
+        qty: 2,
+        unit: 'kg',
+        price: 40,
+      }).call,
+    ).toEqual({
+      name: 'add_bill_item',
+      args: { item_name: 'sugar', qty: 2, unit: 'kg', price: 40 },
+    })
+
+    expect(validateToolCall('add_bill_item', { item_name: 'sugar' }).call.args).toEqual({
+      item_name: 'sugar',
+      qty: null,
+      unit: null,
+      price: null,
+    })
+
+    for (const qty of [0, -1, 100_001, Number.NaN]) {
+      expect(validateToolCall('add_bill_item', { item_name: 'sugar', qty }).ok).toBe(false)
+    }
+    expect(validateToolCall('add_bill_item', { item_name: '.', qty: 1 }).ok).toBe(false)
+    expect(validateToolCall('add_bill_item', { item_name: 'sugar', unit: 'crate' }).ok).toBe(false)
+    expect(validateToolCall('add_bill_item', { item_name: 'sugar', price: 40.5 }).ok).toBe(false)
+    expect(validateToolCall('add_bill_item', { item_name: 'sugar', price: 0 }).ok).toBe(false)
+  })
+
+  it('validates a price update and rejects extra fields', () => {
+    expect(validateToolCall('set_price', { item_name: 'sugar', price: 42 }).call).toEqual({
+      name: 'set_price',
+      args: { item_name: 'sugar', price: 42, unit: null },
+    })
+    expect(
+      validateToolCall('set_price', { item_name: 'sugar', price: 42, unit: 'kg' }).call.args.unit,
+    ).toBe('kg')
+    expect(validateToolCall('set_price', { item_name: 'sugar' }).ok).toBe(false)
+    expect(
+      validateToolCall('set_price', { item_name: 'sugar', price: 42, customer_name: 'Ramesh' }),
+    ).toEqual({ ok: false, error: 'unexpected_argument:customer_name' })
+  })
+
+  it('caps discounts: rupees to the amount limit, percent to 100', () => {
+    expect(validateToolCall('apply_discount', { kind: 'rupees', value: 10 }).call).toEqual({
+      name: 'apply_discount',
+      args: { kind: 'rupees', value: 10 },
+    })
+    expect(validateToolCall('apply_discount', { kind: 'percent', value: 100 }).ok).toBe(true)
+    expect(validateToolCall('apply_discount', { kind: 'percent', value: 101 }).ok).toBe(false)
+    expect(validateToolCall('apply_discount', { kind: 'percent', value: 0 }).ok).toBe(false)
+    expect(validateToolCall('apply_discount', { kind: 'half', value: 10 }).ok).toBe(false)
+    expect(validateToolCall('apply_discount', { kind: 'rupees', value: 10.5 }).ok).toBe(false)
+  })
+
+  it('validates remove and finish, with a spoken payment type optional', () => {
+    expect(validateToolCall('remove_item', { item_name: 'sugar' }).call).toEqual({
+      name: 'remove_item',
+      args: { item_name: 'sugar' },
+    })
+    expect(validateToolCall('remove_item', {}).ok).toBe(false)
+    expect(validateToolCall('finish_bill', {}).call).toEqual({ name: 'finish_bill', args: {} })
+    expect(validateToolCall('finish_bill', { type: 'credit' }).call.args).toEqual({
+      type: 'credit',
+    })
+    expect(validateToolCall('finish_bill', { type: 'cheque' }).ok).toBe(false)
   })
 })

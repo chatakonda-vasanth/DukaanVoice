@@ -83,15 +83,17 @@ export async function installVoiceMocks(page) {
     )
     sessionStorage.setItem('dukaan.unlocked', '1')
 
-    let nextUtterance = null
-    window.__speakNext = (text, confidence = 0.95) => {
-      nextUtterance = { text, confidence }
+    // A queue, not a single phrase: the app can open the mic by itself after a
+    // read-back ("haan"), and the test queues that answer in advance. `delay`
+    // keeps the read-back on screen long enough to assert it.
+    const utterances = []
+    window.__speakNext = (text, confidence = 0.95, delay = 20) => {
+      utterances.push({ text, confidence, delay })
     }
 
     class MockRecognition {
       start() {
-        const said = nextUtterance
-        nextUtterance = null
+        const said = utterances.shift() || null
         if (!said) {
           setTimeout(() => this.onerror && this.onerror({ error: 'no-speech' }), 5)
           return
@@ -101,7 +103,7 @@ export async function installVoiceMocks(page) {
           const result = { 0: alternative, length: 1, isFinal: true }
           if (this.onresult) this.onresult({ resultIndex: 0, results: [result] })
           if (this.onend) this.onend()
-        }, 20)
+        }, said.delay ?? 20)
       }
       stop() {}
       abort() {}
@@ -110,8 +112,26 @@ export async function installVoiceMocks(page) {
     window.webkitSpeechRecognition = MockRecognition
 
     const voice = { lang: 'en-IN', localService: true, name: 'Mock English', default: true }
+    // A plain utterance: the native class rejects an assignment of our fake
+    // voice, which would silently stop every read-back before speak().
+    class MockUtterance {
+      constructor(text) {
+        this.text = text
+        this.lang = ''
+        this.rate = 1
+        this.pitch = 1
+        this.voice = null
+        this.onend = null
+        this.onerror = null
+      }
+    }
+    window.SpeechSynthesisUtterance = MockUtterance
+    // Everything the app said, in order, so a test can assert a read-back even
+    // while the status area has moved on to "Listening…".
+    window.__spoken = []
     const fakeSynth = {
       speak(utterance) {
+        window.__spoken.push(String(utterance.text || ''))
         setTimeout(() => utterance.onend && utterance.onend(), 1)
       },
       cancel() {},

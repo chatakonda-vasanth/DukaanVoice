@@ -94,6 +94,14 @@ export default defineConfig(({ mode }) => {
           ws: true,
           changeOrigin: false,
           rewrite: (path) => path.replace(/^\/relay/, '') || '/',
+          // The app imports relay/src/tools.js directly (source path
+          // /relay/src/tools.js). Those module requests must be served by
+          // Vite, not forwarded to the relay, or the app cannot boot. Real
+          // relay paths and the WebSocket upgrade still pass through.
+          bypass(req) {
+            if (req.url && req.url.startsWith('/relay/src/')) return req.url
+            return undefined
+          },
         },
       },
     },

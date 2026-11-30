@@ -8,7 +8,47 @@
  */
 
 import { READ_ONLY_TOOLS, validateToolCall } from '../../relay/src/tools.js'
+import { billItemKey } from './bill'
 import { step } from './conversation'
+
+/** The bill tools the AI may propose; each becomes one parsed bill phrase. */
+export const BILL_TOOLS = new Set([
+  'add_bill_item',
+  'set_price',
+  'apply_discount',
+  'remove_item',
+  'finish_bill',
+])
+
+/**
+ * A validated bill tool call → the same shape `parseBillUtterance` returns.
+ * The conversation's bill rules then price, ask and re-read exactly as they
+ * do for speech; nothing here writes a sale.
+ */
+export function billParsedFromProposal(name, args) {
+  if (!BILL_TOOLS.has(name)) return null
+  if (name === 'add_bill_item' || name === 'set_price') {
+    return {
+      kind: 'bill_add',
+      name: billItemKey(args.item_name),
+      label: args.item_name,
+      qty: name === 'add_bill_item' ? args.qty : null,
+      unit: args.unit || null,
+      price: args.price ?? null,
+    }
+  }
+  if (name === 'apply_discount') {
+    return { kind: 'bill_discount', discountKind: args.kind, value: args.value }
+  }
+  if (name === 'remove_item') {
+    return {
+      kind: 'bill_remove',
+      name: billItemKey(args.item_name),
+      label: args.item_name,
+    }
+  }
+  return { kind: 'bill_finish', type: args.type || null }
+}
 
 /** Exact, case-insensitive name match; ambiguous names stay unresolved. */
 export function findCustomer(customers, name) {
@@ -35,6 +75,12 @@ export function proposalToEvent(proposal, customers = []) {
   const checked = validateToolCall(proposal && proposal.name, proposal && proposal.args)
   if (!checked.ok) return null
   const { name, args } = checked.call
+
+  if (BILL_TOOLS.has(name)) {
+    const parsed = billParsedFromProposal(name, args)
+    return parsed ? { type: 'bill', text: `[ai] ${name}`, parsed } : null
+  }
+
   const customer = findCustomer(customers, args.customer_name)
   const text = `[ai] ${args.customer_name || ''} ${args.amount || ''}`.trim()
 
