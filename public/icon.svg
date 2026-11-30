@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Dukaan Voice">
+  <rect width="512" height="512" rx="96" fill="#0c6b3d"/>
+  <path d="M256 108c-60 0-109 49-109 109v42c0 60 49 109 109 109s109-49 109-109v-42c0-60-49-109-109-109z" fill="#fdf6e7" opacity="0.14"/>
+  <rect x="226" y="126" width="60" height="150" rx="30" fill="#fdf6e7"/>
+  <path d="M174 254v22c0 45 37 82 82 82s82-37 82-82v-22" fill="none" stroke="#fdf6e7" stroke-width="26" stroke-linecap="round"/>
+  <line x1="256" y1="358" x2="256" y2="396" stroke="#fdf6e7" stroke-width="26" stroke-linecap="round"/>
+  <line x1="204" y1="400" x2="308" y2="400" stroke="#fdf6e7" stroke-width="26" stroke-linecap="round"/>
+</svg>

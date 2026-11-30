@@ -1,0 +1,155 @@
+@import 'tailwindcss';
+@import './styles/tokens.css';
+
+html {
+  /* 20px base: body text is 25px, and every rem-based size follows. */
+  font-size: 20px;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Optional "Large text": everything 20% bigger, including the type scale. */
+html[data-large-text='true'] {
+  font-size: 24px;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--color-cream);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.5;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+}
+
+button {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 4px solid var(--color-brand-dark);
+  outline-offset: 3px;
+  border-radius: 0.5rem;
+}
+
+/* Calm breathing halo behind the microphone while it listens. */
+@keyframes pulse-halo {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.5;
+  }
+  70% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+
+.pulse-halo {
+  animation: var(--animate-pulse-halo);
+}
+
+.pulse-halo-late {
+  animation: var(--animate-pulse-halo);
+  animation-delay: 1.2s;
+}
+
+/* Live waveform bars. */
+@keyframes wave {
+  0%,
+  100% {
+    transform: scaleY(0.55);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.wave-bar {
+  transform-origin: center;
+  animation: var(--animate-wave);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-in {
+  animation: var(--animate-toast-in);
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.sheet-in {
+  animation: var(--animate-sheet-in);
+}
+
+/* Skeleton loader: a soft sheen, no spinners. */
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton {
+  background-image: linear-gradient(
+    90deg,
+    var(--color-surface-muted) 0%,
+    #faf7f0 50%,
+    var(--color-surface-muted) 100%
+  );
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-halo,
+  .pulse-halo-late,
+  .wave-bar,
+  .toast-in,
+  .sheet-in,
+  .skeleton {
+    animation: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

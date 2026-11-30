@@ -1,0 +1,29 @@
+{
+  // Stage 0 of the strict TypeScript migration (see docs/typescript-migration.md).
+  //
+  // The app is still plain JS/JSX. `strict` is on and every file is parsed and
+  // included, but `checkJs` is false so `tsc` reports syntax/resolution
+  // problems rather than the 217 implicit-any errors a full switch-on would
+  // produce today. Modules move to real `.ts` (or to `checkJs: true` in
+  // tsconfig.typed.json) one at a time, as the plan describes.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "forceConsistentCasingInFileNames": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "types": ["vite/client"]
+  },
+  "include": ["src", "e2e", "worker/src", "relay/src", "vite.config.js", "playwright.config.js"],
+  "exclude": ["dist", "node_modules", "coverage", "test-results", "playwright-report"]
+}
